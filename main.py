@@ -2,17 +2,14 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
 import httpx
 
+
 app = FastAPI(
-    title="Weather App",
-    description="Простое приложение для показа текущей погоды (Open-Meteo)",
+    title="Weather App", description="Простое приложение для показа текущей погоды"
 )
-
-GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
-WEATHER_URL = "https://api.open-meteo.com/v1/forecast"
-
 
 @app.get("/", response_class=HTMLResponse)
 async def home():
+    """Главная страница с формой для ввода города"""
     html_content = """
     <!DOCTYPE html>
     <html>
@@ -34,24 +31,22 @@ async def home():
             <button type="submit">Получить погоду</button>
         </form>
         <div id="weather-result"></div>
-
         <script>
             async function getWeather(event) {
                 event.preventDefault();
                 const city = document.getElementById('city').value;
                 const resultDiv = document.getElementById('weather-result');
-
                 try {
                     const response = await fetch(`/weather/${city}`);
                     const data = await response.json();
-
                     if (response.ok) {
                         resultDiv.innerHTML = `
                             <div class="weather-card">
                                 <h2>🏙️ ${data.city}</h2>
                                 <p><strong>🌡️ Температура:</strong> ${data.temperature}°C</p>
+                                <p><strong>🌤️ Описание:</strong> ${data.description}</p>
                                 <p><strong>💨 Ветер:</strong> ${data.wind_speed} м/с</p>
-                                <p><strong>🧭 Направление ветра:</strong> ${data.wind_direction}°</p>
+                                <p><strong>💧 Влажность:</strong> ${data.humidity}%</p>
                             </div>
                         `;
                     } else {
@@ -68,53 +63,45 @@ async def home():
     return html_content
 
 
+@app.get("/health")
+async def health_check():
+    """Health check endpoint для мониторинга"""
+    return {"status": "healthy", "service": "weather-app"}
+
+
 @app.get("/weather/{city}")
 async def get_weather(city: str):
+    """Получить погоду для указанного города"""
+    params = {"q": city, "appid": API_KEY, "units": "metric", "lang": "ru"}
+
     async with httpx.AsyncClient() as client:
-        # 1. Геокодирование города
-        geo_params = {"name": city, "count": 1, "language": "ru", "format": "json"}
+        try:
+            response = await client.get(BASE_URL, params=params)
 
-        geo_response = await client.get(GEOCODING_URL, params=geo_params)
+            if response.status_code == 401:
+                raise HTTPException(
+                    status_code=500,
+                    detail="API ключ не настроен. Создайте файл .env с OPENWEATHER_API_KEY",
+                )
 
-        if geo_response.status_code != 200:
-            raise HTTPException(status_code=500, detail="Ошибка сервиса геокодирования")
+            if response.status_code == 404:
+                raise HTTPException(status_code=404, detail="Город не найден")
 
-        geo_data = geo_response.json()
-        results = geo_data.get("results")
+            response.raise_for_status()
+            data = response.json()
 
-        if not results:
-            raise HTTPException(status_code=404, detail="Город не найден")
+            return {
+                "city": data["name"],
+                "temperature": round(data["main"]["temp"]),
+                "description": data["weather"][0]["description"].title(),
+                "wind_speed": data["wind"]["speed"],
+                "humidity": data["main"]["humidity"],
+            }
 
-        location = results[0]
-        latitude = location["latitude"]
-        longitude = location["longitude"]
-        city_name = location["name"]
-
-        # 2. Получение текущей погоды
-        weather_params = {
-            "latitude": latitude,
-            "longitude": longitude,
-            "current_weather": "true",
-            "windspeed_unit": "ms",
-        }
-
-        weather_response = await client.get(WEATHER_URL, params=weather_params)
-
-        if weather_response.status_code != 200:
-            raise HTTPException(status_code=500, detail="Ошибка сервиса погоды")
-
-        weather_data = weather_response.json()
-        current = weather_data.get("current_weather")
-
-        if not current:
-            raise HTTPException(status_code=500, detail="Нет данных о текущей погоде")
-
-        return {
-            "city": city_name,
-            "temperature": round(current["temperature"]),
-            "wind_speed": current["windspeed"],
-            "wind_direction": current["winddirection"],
-        }
+        except httpx.RequestError:
+            raise HTTPException(
+                status_code=500, detail="Ошибка подключения к сервису погоды"
+            )
 
 
 if __name__ == "__main__":
